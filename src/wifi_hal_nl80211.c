@@ -3930,6 +3930,7 @@ static int execute_send_and_recv(struct nl_cb *cb_ctx,
 {
     struct nl_cb *cb;
     wifi_finish_data_t *finish_arg;
+    struct nlmsghdr *tx_hdr;
     int err = -1;
 #ifndef QCOM_ATH12K_PORT
     int opt;
@@ -3939,6 +3940,16 @@ static int execute_send_and_recv(struct nl_cb *cb_ctx,
         wifi_hal_error_print("%s:%d: msg is null\n", __func__, __LINE__);
         return -1;
     }
+
+    tx_hdr = nlmsg_hdr(msg);
+    if (tx_hdr != NULL) {
+        wifi_hal_info_print("%s:%d: DGG tx nlmsg type=%u flags=0x%x len=%u\n",
+            __func__, __LINE__, tx_hdr->nlmsg_type, tx_hdr->nlmsg_flags, tx_hdr->nlmsg_len);
+    } else {
+        wifi_hal_info_print("%s:%d: DGG Header is null\n",
+            __func__, __LINE__);
+    }
+
 
     cb = nl_cb_clone(cb_ctx);
     if (!cb) {
@@ -3959,6 +3970,7 @@ static int execute_send_and_recv(struct nl_cb *cb_ctx,
 #endif /* !QCOM_ATH12K_PORT */
 
     err = nl_send_auto_complete((struct nl_sock *)nl_handle, msg);
+    wifi_hal_error_print("%s:%d: DGG errror 1 error num %d\n", __func__, __LINE__, err);
     if (err < 0) {
         wifi_hal_error_print("%s:%d: failed to send nl message, err %d (%s)\n", __func__, __LINE__,
             err, nl_geterror(err));
@@ -3968,21 +3980,27 @@ static int execute_send_and_recv(struct nl_cb *cb_ctx,
     err = 1;
 
     nl_cb_err(cb, NL_CB_CUSTOM, error_handler, &err);
+    wifi_hal_error_print("%s:%d: DGG errror 2 error num %d\n", __func__, __LINE__, err);
     if ((valid_finish_handler != NULL) && (valid_finish_data != NULL)) {
         finish_arg = (wifi_finish_data_t *)valid_finish_data;
         finish_arg->err = &err;
         nl_cb_set(cb, NL_CB_FINISH, NL_CB_CUSTOM, valid_finish_handler, valid_finish_data);
     } else {
         nl_cb_set(cb, NL_CB_FINISH, NL_CB_CUSTOM, finish_handler, &err);
+    wifi_hal_error_print("%s:%d: DGG errror 3 error num %d\n", __func__, __LINE__, err);
     }
     nl_cb_set(cb, NL_CB_ACK, NL_CB_CUSTOM, ack_handler, &err);
+    wifi_hal_error_print("%s:%d: DGG errror 4 error num %d\n", __func__, __LINE__, err);
 
     if (valid_handler) {
         nl_cb_set(cb, NL_CB_VALID, NL_CB_CUSTOM, valid_handler, valid_data);
+    wifi_hal_error_print("%s:%d: DGG errror 5 is valid handler %d\n", __func__, __LINE__, err);
     }
 
     while (err > 0) {
         int res = nl80211_nlmsg_read((struct nl_sock *)nl_handle, cb);
+
+    wifi_hal_error_print("%s:%d: DGG errror val- %d\n", __func__, __LINE__, err);
         if (res < 0) {
             wifi_hal_error_print("%s:%d: failed to read nl message\n", __func__, __LINE__);
             break;
@@ -10143,6 +10161,9 @@ int nl80211_register_mgmt_frames(wifi_interface_info_t *interface)
             if (nla_put(msg, NL80211_ATTR_FRAME_MATCH, 0, NULL) < 0) {
                 goto error;
             }
+
+            wifi_hal_info_print("%s:%d: register frame ifindex=%d frame_type=0x%04x frame_match_len=%u nlmsg_len=%u\n",
+                __func__, __LINE__, interface->index, frame_type, 0U, nlmsg_hdr(msg)->nlmsg_len);
 
             ret = execute_send_and_recv(interface->nl_cb, interface->nl_event, msg,
                 mgmt_frame_register_handler, interface, NULL, NULL);
