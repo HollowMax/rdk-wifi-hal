@@ -3959,6 +3959,7 @@ static int execute_send_and_recv(struct nl_cb *cb_ctx,
 #endif /* !QCOM_ATH12K_PORT */
 
     err = nl_send_auto_complete((struct nl_sock *)nl_handle, msg);
+    wifi_hal_error_print("%s:%d: DGG errror 1 err num %d\n", __func__, __LINE__, err);
     if (err < 0) {
         wifi_hal_error_print("%s:%d: failed to send nl message, err %d (%s)\n", __func__, __LINE__,
             err, nl_geterror(err));
@@ -3968,21 +3969,27 @@ static int execute_send_and_recv(struct nl_cb *cb_ctx,
     err = 1;
 
     nl_cb_err(cb, NL_CB_CUSTOM, error_handler, &err);
+    wifi_hal_error_print("%s:%d: DGG errror 2 error num %d\n", __func__, __LINE__, err);
     if ((valid_finish_handler != NULL) && (valid_finish_data != NULL)) {
         finish_arg = (wifi_finish_data_t *)valid_finish_data;
         finish_arg->err = &err;
         nl_cb_set(cb, NL_CB_FINISH, NL_CB_CUSTOM, valid_finish_handler, valid_finish_data);
     } else {
         nl_cb_set(cb, NL_CB_FINISH, NL_CB_CUSTOM, finish_handler, &err);
+    wifi_hal_error_print("%s:%d: DGG errror 3 error num %d\n", __func__, __LINE__, err);
     }
     nl_cb_set(cb, NL_CB_ACK, NL_CB_CUSTOM, ack_handler, &err);
+    wifi_hal_error_print("%s:%d: DGG errror 4 error num %d\n", __func__, __LINE__, err);
 
     if (valid_handler) {
         nl_cb_set(cb, NL_CB_VALID, NL_CB_CUSTOM, valid_handler, valid_data);
+    wifi_hal_error_print("%s:%d: DGG errror 5 is valid handler %d\n", __func__, __LINE__, err);
     }
 
     while (err > 0) {
         int res = nl80211_nlmsg_read((struct nl_sock *)nl_handle, cb);
+
+    wifi_hal_error_print("%s:%d: DGG errror val- %d\n", __func__, __LINE__, err);
         if (res < 0) {
             wifi_hal_error_print("%s:%d: failed to read nl message\n", __func__, __LINE__);
             break;
@@ -19548,42 +19555,50 @@ int wifi_drv_set_ap(void *priv, struct wpa_driver_ap_params *params)
         nlmsg_hdr(msg)->nlmsg_len);
 
 #if HOSTAPD_VERSION >= 212
-    /* Override mbssid_tx_iface based on TX BSS's MLD AP interface name.
-     * The original 0034-mlo_support.patch used the CURRENT BSS's mld_name, which
-     * is wrong when the current BSS and TX BSS belong to different MLD APs
-     * (e.g., mld6 in phy00-mld0 and mld7 in phy00-mld1).
-     *
-     * Correct logic: find the TX BSS's interface by name and use its mld_name.
-     * This handles all 4 cases correctly:
-     *   TX=mld6(phy00-mld0), current=mld6 → TX_IFINDEX=phy00-mld0 ✓
-     *   TX=mld6(phy00-mld0), current=mld7 → TX_IFINDEX=phy00-mld0 ✓ (was phy00-mld1 ❌)
-     *   TX=mld7(phy00-mld1), current=mld7 → TX_IFINDEX=phy00-mld1 ✓
-     *   TX=mld7(phy00-mld1), current=mld6 → TX_IFINDEX=phy00-mld1 ✓ (was phy00-mld0 ❌)
-     */
-    if (params->mbssid.mbssid_tx_iface != NULL) {
-        wifi_interface_info_t *_tx_intf = NULL;
-        wifi_interface_info_t *_mbss_iter;
-        hash_map_foreach(radio->interface_map, _mbss_iter) {
-            if (_mbss_iter->vap_info.vap_mode == wifi_vap_mode_ap &&
-                strcmp(_mbss_iter->name, params->mbssid.mbssid_tx_iface) == 0) {
-                _tx_intf = _mbss_iter;
-                break;
+    /* Regressions were observed when MBSSID/EMA attrs are sent on beacon update
+     * path (SET_BEACON), especially during CAC-driven flows. Keep MBSSID attrs
+     * only on NEW_BEACON where drivers expect full initial AP setup blob. */
+    if (cmd == NL80211_CMD_NEW_BEACON) {
+        /* Override mbssid_tx_iface based on TX BSS's MLD AP interface name.
+         * The original 0034-mlo_support.patch used the CURRENT BSS's mld_name, which
+         * is wrong when the current BSS and TX BSS belong to different MLD APs
+         * (e.g., mld6 in phy00-mld0 and mld7 in phy00-mld1).
+         *
+         * Correct logic: find the TX BSS's interface by name and use its mld_name.
+         * This handles all 4 cases correctly:
+         *   TX=mld6(phy00-mld0), current=mld6 -> TX_IFINDEX=phy00-mld0
+         *   TX=mld6(phy00-mld0), current=mld7 -> TX_IFINDEX=phy00-mld0
+         *   TX=mld7(phy00-mld1), current=mld7 -> TX_IFINDEX=phy00-mld1
+         *   TX=mld7(phy00-mld1), current=mld6 -> TX_IFINDEX=phy00-mld1
+         */
+        if (params->mbssid.mbssid_tx_iface != NULL) {
+            wifi_interface_info_t *_tx_intf = NULL;
+            wifi_interface_info_t *_mbss_iter;
+            hash_map_foreach(radio->interface_map, _mbss_iter) {
+                if (_mbss_iter->vap_info.vap_mode == wifi_vap_mode_ap &&
+                    strcmp(_mbss_iter->name, params->mbssid.mbssid_tx_iface) == 0) {
+                    _tx_intf = _mbss_iter;
+                    break;
+                }
+            }
+            if (_tx_intf && wifi_hal_is_mld_enabled(_tx_intf) &&
+                _tx_intf->mld_name[0] != '\0') {
+                wpa_printf(MSG_DEBUG, "%s:%d: MLO MBSSID: overriding mbssid_tx_iface '%s'->'%s' "
+                                      "(TX BSS MLD iface, ifindex=%d)\n",
+                    __func__, __LINE__,
+                    params->mbssid.mbssid_tx_iface, _tx_intf->mld_name, _tx_intf->index);
+                params->mbssid.mbssid_tx_iface = _tx_intf->mld_name;
             }
         }
-        if (_tx_intf && wifi_hal_is_mld_enabled(_tx_intf) &&
-            _tx_intf->mld_name[0] != '\0') {
-            wpa_printf(MSG_DEBUG, "%s:%d: MLO MBSSID: overriding mbssid_tx_iface '%s'->'%s' "
-                                  "(TX BSS MLD iface, ifindex=%d)\n",
-                __func__, __LINE__,
-                params->mbssid.mbssid_tx_iface, _tx_intf->mld_name, _tx_intf->index);
-            params->mbssid.mbssid_tx_iface = _tx_intf->mld_name;
+        if (nl80211_mbssid(msg, &params->mbssid) < 0) {
+            wpa_printf(MSG_DEBUG, "%s:%d: mbssid fail %s\n", __func__, __LINE__, interface->name);
         }
+        wpa_printf(MSG_DEBUG, "nl80211: set_ap msg size after MBSSID: %u",
+            nlmsg_hdr(msg)->nlmsg_len);
+    } else {
+        wpa_printf(MSG_DEBUG, "%s:%d: skip MBSSID attrs for cmd=%u on %s\n",
+            __func__, __LINE__, cmd, interface->name);
     }
-    if (nl80211_mbssid(msg, &params->mbssid) < 0) {
-        wpa_printf(MSG_DEBUG, "%s:%d: mbssid fail %s\n", __func__, __LINE__, interface->name);
-    }
-    wpa_printf(MSG_DEBUG, "nl80211: set_ap msg size after MBSSID: %u",
-        nlmsg_hdr(msg)->nlmsg_len);
 #endif /* HOSTAPD_VERSION >= 212 */
 #endif /* CONFIG_IEEE80211AX */
     /* 6GHz regulatory power mode - required by kernel for 6GHz band */
