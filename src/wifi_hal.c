@@ -703,7 +703,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
     wifi_radio_operationParam_t *old_operationParam = NULL;
     platform_set_radio_pre_init_t set_radio_pre_init_fn;
     bool is_channel_changed;
-    wifi_hal_error_print("%s:%d:DGG\n", __func__, __LINE__);
 #ifdef BANANA_PI_PORT
     bool transmit_power_updated = false;
 #endif
@@ -757,7 +756,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
         memcmp(&radio->oper_param, operationParam, sizeof(*operationParam)) == 0) {
         wifi_hal_dbg_print("%s:%d: radio index:%d configuration unchanged, skipping apply\n",
             __func__, __LINE__, index);
-    wifi_hal_error_print("%s:%d:DGG 1\n", __func__, __LINE__);
         return RETURN_OK;
     }
 #endif // EASY_MESH_NODE
@@ -841,7 +839,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
 #if defined(BANANA_PI_PORT) && defined(CONFIG_GENERIC_MLO)
                     if (wifi_hal_is_mld_enabled(interface)) {
                         if (setup_mlo_vap(interface, &interface->vap_info) != RETURN_OK) {
-                            wifi_hal_error_print("%s:%d:DGG 2\n", __func__, __LINE__);
                             free(old_operationParam);
                             old_operationParam = NULL;
                             return RETURN_ERR;
@@ -850,7 +847,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
 
                     //Important side effect to this is that this will make sure we trigger the beacon twice
                     if (restart_interface(interface)) {
-                        wifi_hal_error_print("%s:%d:DGG 3\n", __func__, __LINE__);
                             free(old_operationParam);
                             old_operationParam = NULL;
                             return RETURN_ERR;
@@ -866,7 +862,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
 
 #else
                     if (update_hostap_interface_params(interface) != RETURN_OK) {
-                        wifi_hal_error_print("%s:%d:DGG 4\n", __func__, __LINE__);
                         free(old_operationParam);
                         old_operationParam = NULL;
                         return RETURN_ERR;
@@ -881,7 +876,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
 #if defined(BANANA_PI_PORT) && defined(CONFIG_GENERIC_MLO)
                     if (wifi_hal_is_mld_enabled(interface)) {
                         if (teardown_mlo_vap(interface)) {
-                            wifi_hal_error_print("%s:%d:DGG 5\n", __func__, __LINE__);
                             free(old_operationParam);
                             old_operationParam = NULL;
                             return RETURN_ERR;
@@ -889,7 +883,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                     }
 
                     if (reload_interface(interface)) {
-                            wifi_hal_error_print("%s:%d:DGG 6 old\n", __func__, __LINE__);
                         free(old_operationParam);
                         old_operationParam = NULL;
                         return RETURN_ERR;
@@ -915,7 +908,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                     pthread_mutex_unlock(&g_wifi_hal.hapd_lock);
 
                     if (update_hostap_interface_params(interface) != RETURN_OK) {
-                        wifi_hal_error_print("%s:%d:DGG 6new\n", __func__, __LINE__);
                         free(old_operationParam);
                         old_operationParam = NULL;
                         return RETURN_ERR;
@@ -942,7 +934,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
             interface = hash_map_get_next(radio->interface_map, interface);
         }
 
-                            wifi_hal_error_print("%s:%d:DGG 7\n", __func__, __LINE__);
         goto Exit;
     }
 
@@ -961,7 +952,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
         if( set_freq_and_interface_enable(primary_interface, radio) ) {
             goto reload_config;
         }
-        wifi_hal_error_print("%s:%d:DGG 8\n", __func__, __LINE__);
         goto Exit;
     }
 #endif
@@ -1009,7 +999,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                     wifi_hal_error_print("%s:%d: Error starting CAC \n", __func__, __LINE__);
                     goto reload_config;
                 }
-        wifi_hal_error_print("%s:%d:DGG 9\n", __func__, __LINE__);
                goto Exit;
             }
 
@@ -1027,7 +1016,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                     if( set_freq_and_interface_enable(primary_interface, radio) ) {
                         goto reload_config;
                     }
-        wifi_hal_error_print("%s:%d:DGG 10\n", __func__, __LINE__);
                     goto Exit;
                 }
 
@@ -1036,7 +1024,6 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                     wifi_hal_error_print("%s:%d: Error starting CAC \n", __func__, __LINE__);
                     goto reload_config;
                 }
-        wifi_hal_error_print("%s:%d:DGG 11\n", __func__, __LINE__);
                 goto Exit;
             }
         }
@@ -1065,14 +1052,12 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                             radio->oper_param.transmitPower = operationParam->transmitPower;
                         }
 #endif
-        wifi_hal_error_print("%s:%d:DGG 12\n", __func__, __LINE__);
                         free(old_operationParam);
                         old_operationParam = NULL;
                         return RETURN_ERR;
                     }
                 }
             }
-        wifi_hal_error_print("%s:%d:DGG 13\n", __func__, __LINE__);
             goto Exit;
         }
     }
@@ -1110,7 +1095,6 @@ try_hostap_config_update:
 #endif // PLATFORM_RASPBERRYPI_ || _PLATFORM_BANANAPI_R4_
 
 Exit:
-        wifi_hal_error_print("%s:%d:DGG exit\n", __func__, __LINE__);
     if ((set_radio_params_fn = get_platform_set_radio_fn()) != NULL) {
         wifi_hal_info_print("%s:%d: set radio params to nvram for radio : %d\n", __func__, __LINE__, index);
         set_radio_params_fn(index, operationParam);
@@ -1126,7 +1110,6 @@ Exit:
     return RETURN_OK;
 
 reload_config:
-        wifi_hal_error_print("%s:%d:DGG reload\n", __func__, __LINE__);
     if (radio->configured == true) {
         memcpy((unsigned char *)&radio->oper_param, (unsigned char *)old_operationParam, sizeof(wifi_radio_operationParam_t));
     }
