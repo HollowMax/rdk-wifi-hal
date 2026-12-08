@@ -3762,7 +3762,8 @@ static int error_handler(struct sockaddr_nl *nla, struct nlmsgerr *err,
     if (tb[NLMSGERR_ATTR_MSG]) {
         len = strnlen((char *) nla_data(tb[NLMSGERR_ATTR_MSG]),
                   nla_len(tb[NLMSGERR_ATTR_MSG]));
-        wifi_hal_dbg_print("%s:%d: kernel reports: %*s\n", __func__, __LINE__, len, (char *)nla_data(tb[NLMSGERR_ATTR_MSG]));
+        wifi_hal_error_print("%s:%d: kernel reports: %*s\n", __func__, __LINE__, len,
+            (char *)nla_data(tb[NLMSGERR_ATTR_MSG]));
     }
 
     if (tb[NLMSGERR_ATTR_OFFS]) {
@@ -4003,6 +4004,7 @@ static int nl80211_set_rx_control_port_owner(struct nl_msg *msg,
     wifi_interface_info_t *interface = (wifi_interface_info_t*)valid_data;
     struct nl_handle *handle = interface->bss_nl_connect_event;
     struct nl_cb *cb = interface->bss_nl_cb;
+    bool skip_socket_owner = false;
     int ret = -1;
 
     if (!msg) {
@@ -4013,14 +4015,26 @@ static int nl80211_set_rx_control_port_owner(struct nl_msg *msg,
         wifi_hal_error_print("%s:%d: NL Control port set failed\n", __func__, __LINE__);
     }
 
+    skip_socket_owner = interface->u.ap.iface.cac_started;
+
     if (handle) {
-        ret = (nla_put_flag(msg, NL80211_ATTR_CONTROL_PORT_OVER_NL80211) ||
-                nla_put_flag(msg, NL80211_ATTR_SOCKET_OWNER) ||
-                nla_put_u16(msg, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, ETH_P_PAE) ||
-                nla_put_flag(msg, NL80211_ATTR_CONTROL_PORT_NO_PREAUTH));
+        ret = nla_put_flag(msg, NL80211_ATTR_CONTROL_PORT_OVER_NL80211);
+        if (!ret && !skip_socket_owner) {
+            ret = nla_put_flag(msg, NL80211_ATTR_SOCKET_OWNER);
+        }
+        if (!ret) {
+            ret = nla_put_u16(msg, NL80211_ATTR_CONTROL_PORT_ETHERTYPE, ETH_P_PAE);
+        }
+        if (!ret) {
+            ret = nla_put_flag(msg, NL80211_ATTR_CONTROL_PORT_NO_PREAUTH);
+        }
         if (ret) {
             wifi_hal_error_print("%s:%d: NL Socket Owner set failed \n", __func__, __LINE__);
             return ret;
+        }
+        if (skip_socket_owner) {
+            wifi_hal_info_print("%s:%d: DGG skipping NL80211_ATTR_SOCKET_OWNER during CAC on %s\n",
+                __func__, __LINE__, interface->name);
         }
     } else {
         wifi_hal_error_print("%s:%d: NL BSS connect handle is NULL \n", __func__, __LINE__);
@@ -9376,8 +9390,11 @@ static int notify_mld_partner_links(wifi_radio_info_t *radio, wifi_interface_inf
 int nl80211_switch_channel(wifi_radio_info_t *radio)
 {
     int ret = 0;
+    int attempted = 0;
+    int skipped_not_started = 0;
     wifi_interface_info_t *interface;
     bool is_first_interface = true;
+    const char *first_iface_name = NULL;
     struct csa_settings csa_settings;
 
     ret = fill_csa_params(radio, &csa_settings);
@@ -9387,13 +9404,32 @@ int nl80211_switch_channel(wifi_radio_info_t *radio)
         return ret;
     }
 
+    wifi_hal_error_print("%s:%d: CSA context radio=%d target_ch=%d bw=%d freq=%d cf1=%d cf2=%d cs_count=%u block_tx=%u\n",
+        __func__, __LINE__, radio->rdk_radio_index, radio->oper_param.channel,
+        csa_settings.freq_params.bandwidth, csa_settings.freq_params.freq,
+        csa_settings.freq_params.center_freq1, csa_settings.freq_params.center_freq2,
+        csa_settings.cs_count, csa_settings.block_tx);
+
     hash_map_foreach(radio->interface_map, interface) {
         if (!interface->bss_started) {
+            skipped_not_started++;
             continue;
         }
 
+        attempted++;
+        if (is_first_interface) {
+            first_iface_name = interface->name;
+        }
+
+        wifi_hal_error_print("%s:%d: CSA attempt=%d first=%d iface=%s ifindex=%d bss_started=%d iface_status=%d target_ch=%d\n",
+            __func__, __LINE__, attempted, is_first_interface, interface->name,
+            interface->index, interface->bss_started, interface->interface_status,
+            radio->oper_param.channel);
+
 #if defined(CONFIG_GENERIC_MLO)
         if (wait_for_csa_completion(interface) < 0) {
+            wifi_hal_error_print("%s:%d: wait_for_csa_completion failed for iface=%s\n",
+                __func__, __LINE__, interface->name);
             return -1;
         }
 #endif // CONFIG_GENERIC_MLO
@@ -9416,12 +9452,22 @@ int nl80211_switch_channel(wifi_radio_info_t *radio)
         ret = hostapd_switch_channel(&interface->u.ap.hapd, &csa_settings);
         pthread_mutex_unlock(&g_wifi_hal.hapd_lock);
 
+        wifi_hal_error_print("%s:%d: hostapd_switch_channel ret=%d iface=%s first=%d\n",
+            __func__, __LINE__, ret, interface->name, is_first_interface);
+
         /* Ignore the error if the error is not on first interface,
            as CSA would be in progress after the first interface channel switch. */
         if (ret != 0 && is_first_interface == true) {
             wifi_hal_error_print("%s:%d interface: %s failed to switch channel to %d, error: %d\n",
                 __func__, __LINE__, interface->name, radio->oper_param.channel, ret);
+            wifi_hal_error_print("%s:%d: first-interface failure summary first_iface=%s attempted=%d skipped_not_started=%d\n",
+                __func__, __LINE__, first_iface_name ? first_iface_name : "<none>",
+                attempted, skipped_not_started);
             return ret;
+        }
+        if (ret != 0) {
+            wifi_hal_error_print("%s:%d: non-first iface failure ignored iface=%s ret=%d\n",
+                __func__, __LINE__, interface->name, ret);
         }
         is_first_interface = false;
 
@@ -9433,6 +9479,15 @@ int nl80211_switch_channel(wifi_radio_info_t *radio)
             return ret;
         }
 #endif // CONFIG_GENERIC_MLO
+    }
+
+    if (attempted == 0) {
+        wifi_hal_error_print("%s:%d: no bss_started interfaces for radio=%d (skipped_not_started=%d)\n",
+            __func__, __LINE__, radio->rdk_radio_index, skipped_not_started);
+    } else {
+        wifi_hal_error_print("%s:%d: CSA finished attempted=%d skipped_not_started=%d first_iface=%s\n",
+            __func__, __LINE__, attempted, skipped_not_started,
+            first_iface_name ? first_iface_name : "<none>");
     }
     return 0;
 }
@@ -14525,6 +14580,13 @@ int wifi_drv_switch_channel(void *priv, struct csa_settings *settings)
     wifi_hal_info_print("%s:%d: channel switch request (cs_count=%u block_tx=%u freq=%d width=%d cf1=%d cf2=%d)\n",
         __func__, __LINE__, settings->cs_count, settings->block_tx, settings->freq_params.freq,
         settings->freq_params.bandwidth, settings->freq_params.center_freq1, settings->freq_params.center_freq2);
+    wifi_hal_error_print("%s:%d: CSA payload context iface=%s ifindex=%d vap_index=%d bss_started=%d iface_status=%d"
+                         " tail_len=%zu presp_len=%zu offs_bcn=[%u,%u] offs_presp=[%u,%u]\n",
+        __func__, __LINE__, interface->name, interface->index, vap->vap_index,
+        interface->bss_started, interface->interface_status,
+        settings->beacon_csa.tail_len, settings->beacon_csa.probe_resp_len,
+        settings->counter_offset_beacon[0], settings->counter_offset_beacon[1],
+        settings->counter_offset_presp[0], settings->counter_offset_presp[1]);
 #if HOSTAPD_VERSION >= 211 && defined(CONFIG_GENERIC_MLO)
     {
         int correct_link_id = wifi_hal_get_mld_link_id(interface);
@@ -14560,11 +14622,18 @@ int wifi_drv_switch_channel(void *priv, struct csa_settings *settings)
         u16 csa_c_off_bcn = settings->counter_offset_beacon[i];
         u16 csa_c_off_presp = settings->counter_offset_presp[i];
 
+        wifi_hal_error_print("%s:%d: CSA offset[%d] bcn_off=%u presp_off=%u cs_count=%u\n",
+            __func__, __LINE__, i, csa_c_off_bcn, csa_c_off_presp, settings->cs_count);
+
         if (settings->beacon_csa.tail_len <= csa_c_off_bcn) {
             wifi_hal_error_print("%s:%d: beacon_csa.tail_len=%zu csa_c_off_bcn=%d\n", __func__,
                 __LINE__, settings->beacon_csa.tail_len, csa_c_off_bcn);
             return -1;
         }
+
+        wifi_hal_error_print("%s:%d: CSA beacon byte check tail[%u]=%u expected=%u\n",
+            __func__, __LINE__, csa_c_off_bcn,
+            settings->beacon_csa.tail[csa_c_off_bcn], settings->cs_count);
 
         if (settings->beacon_csa.tail[csa_c_off_bcn] != settings->cs_count) {
             wifi_hal_error_print("%s:%d: beacon_csa.tail[csa_c_off_bcn]=%d settings->cs_count=%d\n",
@@ -14578,6 +14647,10 @@ int wifi_drv_switch_channel(void *priv, struct csa_settings *settings)
                     __func__, __LINE__, settings->beacon_csa.probe_resp_len, csa_c_off_presp);
                 return -1;
             }
+
+            wifi_hal_error_print("%s:%d: CSA probe byte check presp[%u]=%u expected=%u\n",
+                __func__, __LINE__, csa_c_off_presp,
+                settings->beacon_csa.probe_resp[csa_c_off_presp], settings->cs_count);
 
             if (settings->beacon_csa.probe_resp[csa_c_off_presp] != settings->cs_count) {
                 wifi_hal_error_print("%s:%d: beacon_csa.probe_resp[csa_c_off_presp]=%d "
@@ -14664,9 +14737,18 @@ int wifi_drv_switch_channel(void *priv, struct csa_settings *settings)
 
     nla_nest_end(msg, beacon_csa);
 
+    wifi_hal_error_print("%s:%d: CSA nlmsg prepared iface=%s csa_off_len=%d msg_len=%u\n",
+        __func__, __LINE__, interface->name, csa_off_len, nlmsg_hdr(msg)->nlmsg_len);
+
     ret = nl80211_send_and_recv(msg, NULL, NULL, NULL, NULL);
     if (ret) {
-        wifi_hal_info_print("nl80211: switch_channel failed err=%d (%s)\n", ret, strerror(-ret));
+        wifi_hal_error_print("%s:%d: nl80211 switch_channel failed iface=%s err=%d (%s) cs_count=%u block_tx=%u"
+                             " freq=%d bw=%d cf1=%d cf2=%d csa_off_len=%d\n",
+            __func__, __LINE__, interface->name, ret, strerror(-ret),
+            settings->cs_count, settings->block_tx,
+            settings->freq_params.freq, settings->freq_params.bandwidth,
+            settings->freq_params.center_freq1, settings->freq_params.center_freq2,
+            csa_off_len);
     }
     return ret;
 
@@ -19035,6 +19117,7 @@ int wifi_drv_set_ap(void *priv, struct wpa_driver_ap_params *params)
 #endif /* !QCOM_ATH12K_PORT */
     u8 cmd = NL80211_CMD_NEW_BEACON;
     int link_id = -1;
+    bool retry_with_new_beacon = false;
 
     interface = (wifi_interface_info_t *)priv;
     if (interface->in_reconf) {
@@ -19051,14 +19134,53 @@ int wifi_drv_set_ap(void *priv, struct wpa_driver_ap_params *params)
 
     drv = &radio->driver_data;
 
+retry_set_ap:
     beacon_set = params->reenable ? 0 : interface->beacon_set;
+    cmd = NL80211_CMD_NEW_BEACON;
 
     wifi_hal_dbg_print("%s:%d:Enter, interface name:%s vap index:%d radio index:%d beacon_set %d\n", __func__, __LINE__,
         interface->name, vap->vap_index, radio->index, beacon_set);
 
-    if (beacon_set) {
+    if (beacon_set && !retry_with_new_beacon) {
         cmd = NL80211_CMD_SET_BEACON;
+    } else if (beacon_set && retry_with_new_beacon) {
+        wifi_hal_error_print("%s:%d: retrying set_ap with NEW_BEACON after SET_BEACON EINVAL on %s\n",
+            __func__, __LINE__, interface->name);
     }
+
+    wifi_hal_error_print("%s:%d: DGG set_ap trace if=%s cmd=%u beacon_set=%d cac_started=%d "
+                         "reenable=%d head_len=%u tail_len=%u ssid_len=%u proberesp_len=%u "
+                         "hide_ssid=%d privacy=%d auth_algs=0x%x wpa_version=0x%x "
+                         "key_mgmt=0x%x pairwise=0x%x group=0x%x\n",
+        __func__, __LINE__, interface->name, cmd, beacon_set, interface->u.ap.iface.cac_started,
+        params->reenable, (unsigned int)params->head_len, (unsigned int)params->tail_len,
+        (unsigned int)params->ssid_len, (unsigned int)params->proberesp_len,
+        params->hide_ssid, params->privacy, params->auth_algs, params->wpa_version,
+        params->key_mgmt_suites, params->pairwise_ciphers, params->group_cipher);
+
+    if (params->freq) {
+        wifi_hal_error_print("%s:%d: DGG set_ap freq trace if=%s freq=%d bandwidth=%d cf1=%d cf2=%d "
+                             "ht=%d vht=%d he=%d eht=%d sec_ofs=%d radar_bg=%d\n",
+            __func__, __LINE__, interface->name, params->freq->freq, params->freq->bandwidth,
+            params->freq->center_freq1, params->freq->center_freq2,
+            params->freq->ht_enabled, params->freq->vht_enabled,
+            params->freq->he_enabled, params->freq->eht_enabled,
+            params->freq->sec_channel_offset, params->freq->radar_background);
+    } else {
+        wifi_hal_error_print("%s:%d: DGG set_ap freq trace if=%s freq params are NULL\n",
+            __func__, __LINE__, interface->name);
+    }
+
+#if HOSTAPD_VERSION >= 212
+    wifi_hal_error_print("%s:%d: DGG set_ap mbssid trace if=%s tx_iface=%s index=%u ema=%d "
+                         "elem_count=%u elem_len=%u rnr_count=%u rnr_len=%u tx_linkid=%d\n",
+        __func__, __LINE__, interface->name,
+        params->mbssid.mbssid_tx_iface ? params->mbssid.mbssid_tx_iface : "<null>",
+        params->mbssid.mbssid_index, params->mbssid.ema,
+        params->mbssid.mbssid_elem_count, params->mbssid.mbssid_elem_len,
+        params->mbssid.rnr_elem_count, params->mbssid.rnr_elem_len,
+        params->mbssid.mbssid_tx_iface_linkid);
+#endif
 
 #if !defined(QCOM_ATH12K_PORT) && defined(CONFIG_GENERIC_MLO)
     if (!beacon_set) {
@@ -19201,6 +19323,14 @@ int wifi_drv_set_ap(void *priv, struct wpa_driver_ap_params *params)
             nlmsg_free(msg);
             return -1;
         }
+    }
+
+    /* SET_BEACON update path: keep payload minimal and avoid AP-start/security
+     * attributes which are rejected by some drivers during beacon update. */
+    if (cmd == NL80211_CMD_SET_BEACON) {
+        wifi_hal_error_print("%s:%d: using minimal SET_BEACON payload for %s\n",
+            __func__, __LINE__, interface->name);
+        goto send_beacon_only;
     }
 
     if ((params->auth_algs & (WPA_AUTH_ALG_OPEN | WPA_AUTH_ALG_SHARED)) ==
@@ -19784,8 +19914,11 @@ int wifi_drv_set_ap(void *priv, struct wpa_driver_ap_params *params)
 #endif
 #endif /* QCOM_ATH12K_PORT */
 
+send_beacon_only:
 #ifdef EAPOL_OVER_NL
-    if (g_wifi_hal.platform_flags & PLATFORM_FLAGS_CONTROL_PORT_FRAME && interface->bss_nl_connect_event_fd > 0) {
+    if ((g_wifi_hal.platform_flags & PLATFORM_FLAGS_CONTROL_PORT_FRAME) &&
+        interface->bss_nl_connect_event_fd > 0 &&
+        cmd == NL80211_CMD_NEW_BEACON) {
 #ifdef QCOM_ATH12K_PORT
         /*
          * For MLO, the kernel stores conn_owner_nlportid on the MLD wdev after the
@@ -19859,26 +19992,55 @@ int wifi_drv_set_ap(void *priv, struct wpa_driver_ap_params *params)
             owner_iface->bss_nl_connect_event_fd,
             nl_socket_get_local_port((const struct nl_sock *)owner_iface->bss_nl_connect_event));
 
+        wifi_hal_error_print("%s:%d: DGG set_ap tx trace owner path if=%s owner_if=%s cmd=%u "
+                             "cac_started=%d nlmsg_len=%u\n",
+            __func__, __LINE__, interface->name, owner_iface->name, cmd,
+            interface->u.ap.iface.cac_started, nlmsg_hdr(msg)->nlmsg_len);
+
         ret = nl80211_set_rx_control_port_owner(msg, owner_iface);
         if (ret) {
             wpa_printf(MSG_DEBUG, "%s:%d: failed to set beacon on interface %s, "
                                   "error: %d (%s)\n", __func__, __LINE__, interface->name, ret, strerror(-ret));
+            if (!retry_with_new_beacon && cmd == NL80211_CMD_SET_BEACON && ret == -EINVAL) {
+                retry_with_new_beacon = true;
+                goto retry_set_ap;
+            }
             return -1;
         }
 #else /* !QCOM_ATH12K_PORT */
+        wifi_hal_error_print("%s:%d: DGG set_ap tx trace owner path if=%s cmd=%u cac_started=%d nlmsg_len=%u\n",
+            __func__, __LINE__, interface->name, cmd,
+            interface->u.ap.iface.cac_started, nlmsg_hdr(msg)->nlmsg_len);
         ret = nl80211_set_rx_control_port_owner(msg, interface);
         if (ret) {
             wifi_hal_error_print("%s:%d: failed to register for bss frames on interface %s, "
                                  "error: %d (%s)\n", __func__, __LINE__, interface->name, ret, strerror(-ret));
+            if (!retry_with_new_beacon && cmd == NL80211_CMD_SET_BEACON && ret == -EINVAL) {
+                retry_with_new_beacon = true;
+                goto retry_set_ap;
+            }
             return -1;
         }
 #endif /* QCOM_ATH12K_PORT */
 
     } else {
 #endif
+    if ((g_wifi_hal.platform_flags & PLATFORM_FLAGS_CONTROL_PORT_FRAME) &&
+        interface->bss_nl_connect_event_fd > 0 &&
+        cmd != NL80211_CMD_NEW_BEACON) {
+        wifi_hal_error_print("%s:%d: DGG skipping control-port owner path for beacon update if=%s cmd=%u\n",
+            __func__, __LINE__, interface->name, cmd);
+    }
+    wifi_hal_error_print("%s:%d: DGG set_ap tx trace direct path if=%s cmd=%u cac_started=%d nlmsg_len=%u\n",
+        __func__, __LINE__, interface->name, cmd,
+        interface->u.ap.iface.cac_started, nlmsg_hdr(msg)->nlmsg_len);
     ret = nl80211_send_and_recv(msg, beacon_info_handler, &g_wifi_hal, NULL, NULL);
     if (ret != 0) {
         wifi_hal_error_print("%s:%d: Failed to set beacon parameter for interface: %s error: %d(%s)\n", __func__, __LINE__, interface->name, ret, strerror(-ret));
+        if (!retry_with_new_beacon && cmd == NL80211_CMD_SET_BEACON && ret == -EINVAL) {
+            retry_with_new_beacon = true;
+            goto retry_set_ap;
+        }
         return -1;
     }
 #ifdef EAPOL_OVER_NL

@@ -707,6 +707,8 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
     bool transmit_power_updated = false;
 #endif
     int ret;
+    const char *fail_step = "none";
+    int fail_ret = 0;
 
 #ifdef CMXB7_PORT
     int dfs_start_chan = 52, dfs_end_chan = 144;
@@ -714,6 +716,16 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
 
     RADIO_INDEX_ASSERT(index);
     NULL_PTR_ASSERT(operationParam);
+
+    wifi_hal_error_print("%s:%d: DGG radio_apply_in idx=%d enable=%d band=%d country=%d "
+                         "channel=%d chwidth=%d opclass=%d auto=%d dfs=%d dfs_boot=%d "
+                         "eco=%d txpwr=%d\n",
+        __func__, __LINE__, index,
+        operationParam->enable, operationParam->band, operationParam->countryCode,
+        operationParam->channel, operationParam->channelWidth,
+        operationParam->operatingClass, operationParam->autoChannelEnabled,
+        operationParam->DfsEnabled, operationParam->DfsEnabledBootup,
+        operationParam->EcoPowerDown, operationParam->transmitPower);
 
 #if defined(CONFIG_WIFI_EMULATOR) || defined(CONFIG_WIFI_EMULATOR_EXT_AGENT)
     radio = get_radio_by_rdk_index(index);
@@ -950,7 +962,9 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
         }
 
         if( set_freq_and_interface_enable(primary_interface, radio) ) {
-            goto reload_config;
+            wifi_hal_error_print("%s:%d: set_freq_and_interface_enable failed in CAC-unchanged path, "
+                                 "falling back to full hostap update\n", __func__, __LINE__);
+            goto try_hostap_config_update;
         }
         goto Exit;
     }
@@ -997,6 +1011,8 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                 wifi_hal_info_print("%s:%d: Starting CAC for DFS Channel:%u \n", __func__, __LINE__, operationParam->channel );
                 if(nl80211_start_dfs_cac(radio)) {
                     wifi_hal_error_print("%s:%d: Error starting CAC \n", __func__, __LINE__);
+                    fail_step = "nl80211_start_dfs_cac (initial)";
+                    fail_ret = RETURN_ERR;
                     goto reload_config;
                 }
                goto Exit;
@@ -1014,7 +1030,9 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                 if( !(operationParam->channel >= dfs_start_chan && operationParam->channel <= dfs_end_chan) && !(operationParam->channelWidth == WIFI_CHANNELBANDWIDTH_160MHZ) ) {
                     wifi_hal_info_print("%s:%d: Setting channel:%u on 5GHz Radio\n", __func__, __LINE__, radio->oper_param.channel);
                     if( set_freq_and_interface_enable(primary_interface, radio) ) {
-                        goto reload_config;
+                        wifi_hal_error_print("%s:%d: set_freq_and_interface_enable failed while leaving CAC, "
+                                             "falling back to full hostap update\n", __func__, __LINE__);
+                        goto try_hostap_config_update;
                     }
                     goto Exit;
                 }
@@ -1022,6 +1040,8 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                 wifi_hal_info_print("%s:%d: Starting CAC for DFS Channel:%u \n", __func__, __LINE__, operationParam->channel );
                 if(nl80211_start_dfs_cac(radio)) {
                     wifi_hal_error_print("%s:%d: Error starting CAC \n", __func__, __LINE__);
+                    fail_step = "nl80211_start_dfs_cac (while CAC started)";
+                    fail_ret = RETURN_ERR;
                     goto reload_config;
                 }
                 goto Exit;
@@ -1033,17 +1053,22 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                 wifi_hal_dbg_print("%s:%d: Switch channel on radio index:%d\n", __func__, __LINE__,
                     index);
                 if ((ret = nl80211_switch_channel(radio)) == -1) {
-                    wifi_hal_error_print("%s:%d: Error switching channel\n", __func__, __LINE__);
-                    goto reload_config;
+                    wifi_hal_error_print("%s:%d: Error switching channel, trying full hostap update fallback\n",
+                        __func__, __LINE__);
+                    goto try_hostap_config_update;
                 } else if (ret != 0) {
                     wifi_hal_error_print("%s:%d: Error switching channel ret:%d\n", __func__,
                         __LINE__, ret);
-                    if (ret == -EOPNOTSUPP) {
+                    if (ret == -EOPNOTSUPP || ret == -EINVAL) {
                         wifi_hal_dbg_print(
-                            "%s:%d Try updation of hostap config params for EOPNOTSUPP error\n",
-                            __func__, __LINE__);
+                            "%s:%d Try updation of hostap config params for switch-channel "
+                            "fallback ret=%d\n", __func__, __LINE__, ret);
                         goto try_hostap_config_update;
                     } else {
+                        wifi_hal_error_print("%s:%d: switch-channel fatal ret=%d old_ch=%d new_ch=%d old_bw=%d new_bw=%d\n",
+                            __func__, __LINE__, ret,
+                            old_operationParam->channel, operationParam->channel,
+                            old_operationParam->channelWidth, operationParam->channelWidth);
                         memcpy((unsigned char *)&radio->oper_param,
                             (unsigned char *)old_operationParam,
                             sizeof(wifi_radio_operationParam_t));
@@ -1079,11 +1104,15 @@ try_hostap_config_update:
     // update the hostap_config parameters
     if (update_hostap_config_params(radio) != RETURN_OK ) {
         wifi_hal_error_print("%s:%d:Failed to update hostap config params\n", __func__, __LINE__);
+        fail_step = "update_hostap_config_params";
+        fail_ret = RETURN_ERR;
         goto reload_config;
     }
 
     if (nl80211_update_wiphy(radio) != 0) {
         wifi_hal_error_print("%s:%d:Failed to update radio\n", __func__, __LINE__);
+        fail_step = "nl80211_update_wiphy";
+        fail_ret = RETURN_ERR;
         goto reload_config;
     }
 
@@ -1110,6 +1139,13 @@ Exit:
     return RETURN_OK;
 
 reload_config:
+    wifi_hal_error_print("%s:%d: reload_config due to step=%s ret=%d idx=%d old_ch=%d new_ch=%d old_bw=%d new_bw=%d cac_started=%d\n",
+        __func__, __LINE__, fail_step, fail_ret, index,
+        old_operationParam ? old_operationParam->channel : -1,
+        operationParam ? operationParam->channel : -1,
+        old_operationParam ? old_operationParam->channelWidth : -1,
+        operationParam ? operationParam->channelWidth : -1,
+        primary_interface ? primary_interface->u.ap.iface.cac_started : -1);
     if (radio->configured == true) {
         memcpy((unsigned char *)&radio->oper_param, (unsigned char *)old_operationParam, sizeof(wifi_radio_operationParam_t));
     }
