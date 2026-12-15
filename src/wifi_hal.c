@@ -1038,10 +1038,10 @@ INT wifi_hal_setRadioOperatingParameters(wifi_radio_index_t index, wifi_radio_op
                 } else if (ret != 0) {
                     wifi_hal_error_print("%s:%d: Error switching channel ret:%d\n", __func__,
                         __LINE__, ret);
-                    if (ret == -EOPNOTSUPP) {
+                    if (ret == -EOPNOTSUPP  || ret == -EINVAL) {
                         wifi_hal_dbg_print(
-                            "%s:%d Try updation of hostap config params for EOPNOTSUPP error\n",
-                            __func__, __LINE__);
+                            "%s:%d Try updation of hostap config params for switch-channel fallback ret=%d\n",
+                            __func__, __LINE__, ret);
                         goto try_hostap_config_update;
                     } else {
                         memcpy((unsigned char *)&radio->oper_param,
