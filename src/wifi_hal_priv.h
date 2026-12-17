@@ -1419,6 +1419,9 @@ extern int platform_get_wps_pin_default(char *pin);
 extern int platform_wps_event(wifi_wps_event_t data);
 extern int platform_get_country_code_default(char *code);
 extern int platform_set_radio(wifi_radio_index_t index, wifi_radio_operationParam_t *operationParam);
+/* Returns 0 if the channel was switched by the platform (radio is in CAC), 1 if the
+ * regular CSA must be used, negative on error. */
+int platform_switch_channel_in_cac(wifi_radio_info_t *radio);
 extern int platform_pre_create_vap(wifi_radio_index_t index, wifi_vap_info_map_t *map);
 extern int platform_create_vap(wifi_radio_index_t index, wifi_vap_info_map_t *map);
 extern int platform_set_radio_pre_init(wifi_radio_index_t index, wifi_radio_operationParam_t *operationParam);

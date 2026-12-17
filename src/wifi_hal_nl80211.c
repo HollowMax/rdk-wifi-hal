@@ -9444,12 +9444,23 @@ static int notify_mld_partner_links(wifi_radio_info_t *radio, wifi_interface_inf
 }
 #endif // CONFIG_GENERIC_MLO
 
+__attribute__((weak)) int platform_switch_channel_in_cac(wifi_radio_info_t *radio)
+{
+    return 1;
+}
+
 int nl80211_switch_channel(wifi_radio_info_t *radio)
 {
     int ret = 0;
     wifi_interface_info_t *interface;
     bool is_first_interface = true;
     struct csa_settings csa_settings;
+
+    /* The kernel rejects CSA (-EINVAL) while an AP is in CAC. */
+    ret = platform_switch_channel_in_cac(radio);
+    if (ret <= 0) {
+        return ret;
+    }
 
     ret = fill_csa_params(radio, &csa_settings);
     if (ret != 0) {
