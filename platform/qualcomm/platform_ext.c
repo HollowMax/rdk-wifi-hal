@@ -1605,45 +1605,56 @@ static void qca_set_cac_state(const char *ifname, bool active)
     }
 }
 
+bool qca_get_cac_state(const char *ifname)
+{
+    radio_interface_mapping_t radio_map_t[MAX_NUM_RADIOS];
+
+    get_radio_interface_info_map(radio_map_t);
+    for (int i = 0; i < MAX_NUM_RADIOS; i++) {
+        if (strncmp(ifname, radio_map_t[i].interface_name,
+                sizeof(radio_map_t[i].interface_name)) == 0) {
+            return g_cac_active[radio_map_t[i].radio_index];
+        }
+    }
+    
+    return false;
+}
+
 /* CSA fails with -EINVAL while the AP is in CAC: take the AP VAP down, set mode and
  * channel directly and bring it back up, like the QCA platform does. */
-int platform_switch_channel_in_cac(wifi_radio_info_t *radio)
-{
-    wifi_interface_info_t *interface;
-    char mode[DEFAULT_CMD_SIZE] = { 0 };
-    char cmd[DEFAULT_CMD_SIZE];
-    int ret = 0;
-
-    if (radio->rdk_radio_index >= MAX_NUM_RADIOS || !g_cac_active[radio->rdk_radio_index]) {
-        return 1;
-    }
-
-    hash_map_foreach(radio->interface_map, interface) {
-        if (interface->vap_info.vap_mode != wifi_vap_mode_ap ||
-            !interface->vap_info.u.bss_info.enabled) {
-            continue;
-        }
-
-        qca_getRadioMode(radio->rdk_radio_index, &radio->oper_param, mode);
-        wifi_hal_info_print("%s:%d: radio %d in CAC, set channel %u mode %s on %s\n", __func__,
-            __LINE__, radio->rdk_radio_index, radio->oper_param.channel, mode, interface->name);
-
-        /*ret |= nl80211_interface_enable(interface->name, false);*/
-        snprintf(cmd, sizeof(cmd), "ifconfig %s down", interface->name);
-        ret |= system(cmd);
-        snprintf(cmd, sizeof(cmd), "cfg80211tool %s mode %s", interface->name, mode);
-        ret |= system(cmd);
-        snprintf(cmd, sizeof(cmd), "iwconfig %s channel %u", interface->name,
-            radio->oper_param.channel);
-        ret |= system(cmd);
-        snprintf(cmd, sizeof(cmd), "ifconfig %s up", interface->name);
-        ret |= system(cmd);
-        /*ret |= nl80211_interface_enable(interface->name, true);*/
-        return ret ? -1 : 0;
-    }
-
-    return 1;
-}
+/*int platform_switch_channel_in_cac(wifi_radio_info_t *radio)*/
+/*{*/
+/*    wifi_interface_info_t *interface;*/
+/*    char mode[DEFAULT_CMD_SIZE] = { 0 };*/
+/*    char cmd[DEFAULT_CMD_SIZE];*/
+/*    int ret = 0;*/
+/**/
+/*    if (radio->rdk_radio_index >= MAX_NUM_RADIOS || !g_cac_active[radio->rdk_radio_index]) {*/
+/*        return 1;*/
+/*    }*/
+/**/
+/*    hash_map_foreach(radio->interface_map, interface) {*/
+/*        if (interface->vap_info.vap_mode != wifi_vap_mode_ap ||*/
+/*            !interface->vap_info.u.bss_info.enabled) {*/
+/*            continue;*/
+/*        }*/
+/**/
+/*        qca_getRadioMode(radio->rdk_radio_index, &radio->oper_param, mode);*/
+/*        wifi_hal_info_print("%s:%d: radio %d in CAC, set channel %u mode %s on %s\n", __func__,*/
+/*            __LINE__, radio->rdk_radio_index, radio->oper_param.channel, mode, interface->name);*/
+/**/
+/*        ret |= nl80211_interface_enable(interface->name, false);*/
+/*        snprintf(cmd, sizeof(cmd), "cfg80211tool %s mode %s", interface->name, mode);*/
+/*        ret |= system(cmd);*/
+/*        snprintf(cmd, sizeof(cmd), "iwconfig %s channel %u", interface->name,*/
+/*            radio->oper_param.channel);*/
+/*        ret |= system(cmd);*/
+/*        ret |= nl80211_interface_enable(interface->name, true);*/
+/*        return ret ? -1 : 0;*/
+/*    }*/
+/**/
+/*    return 1;*/
+/*}*/
 
 static void parse_iwcustom_buffer(const void *buf, unsigned int len)
 {

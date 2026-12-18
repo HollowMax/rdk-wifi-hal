@@ -9444,23 +9444,21 @@ static int notify_mld_partner_links(wifi_radio_info_t *radio, wifi_interface_inf
 }
 #endif // CONFIG_GENERIC_MLO
 
-__attribute__((weak)) int platform_switch_channel_in_cac(wifi_radio_info_t *radio)
-{
-    return 1;
-}
-
 int nl80211_switch_channel(wifi_radio_info_t *radio)
 {
     int ret = 0;
     wifi_interface_info_t *interface;
     bool is_first_interface = true;
+    bool is_cac_started = false;
     struct csa_settings csa_settings;
 
+
+    is_cac_started = qca_get_cac_state(radio->rdk_radio_index);
     /* The kernel rejects CSA (-EINVAL) while an AP is in CAC. */
-    ret = platform_switch_channel_in_cac(radio);
-    if (ret <= 0) {
-        return ret;
-    }
+    /*ret = platform_switch_channel_in_cac(radio);*/
+    /*if (ret <= 0) {*/
+    /*    return ret;*/
+    /*}*/
 
     ret = fill_csa_params(radio, &csa_settings);
     if (ret != 0) {
@@ -9495,7 +9493,16 @@ int nl80211_switch_channel(wifi_radio_info_t *radio)
 #endif /* QCOM_ATH12K_PORT */
 
         pthread_mutex_lock(&g_wifi_hal.hapd_lock);
+        if (is_cac_started) {
+            if (nl80211_interface_enable(interface->name, false)){
+                wifi_hal_error_print("%s:%d: Failed to disable interace\n", __func__, __LINE__);
+            }
+        }
         ret = hostapd_switch_channel(&interface->u.ap.hapd, &csa_settings);
+        if (is_cac_started) {
+            if (nl80211_interface_enable(interface->name, true)) {
+            }
+        }
         pthread_mutex_unlock(&g_wifi_hal.hapd_lock);
 
         /* Ignore the error if the error is not on first interface,
